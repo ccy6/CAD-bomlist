@@ -37,7 +37,7 @@ public sealed class SystemParameterDisplayFormatterTests
         };
 
         var help = SystemParameterDisplayFormatter.FormatFormulaHelp(parameters);
-        Assert.Contains("A=raw reference if not a parameter, A_raw=raw reference, A_count=plane count, A_qty=rounded quantity", help);
+        Assert.Contains("A_raw=原始计算值，A_count=平面数量，A_qty=取整数量。没有同名参数时，A 等同于 A_raw。", help);
 
         Assert.Contains("count=图块数量", help);
         Assert.Contains("L=墙长(m)，围护墙体总长度", help);

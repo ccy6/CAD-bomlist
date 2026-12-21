@@ -7,17 +7,18 @@ public sealed class StatisticsService
     public BomStatResult BuildResult(IEnumerable<string> selectedBlockNames, ProjectParams project, IEnumerable<ComponentRule> rules)
     {
         var ruleList = rules.ToList();
-        var normalizedRules = ruleList
+        var knownBlocks = new HashSet<string>(ruleList
             .Where(r => !string.IsNullOrWhiteSpace(r.BlockName))
-            .GroupBy(r => NormalizeBlockName(r.BlockName))
-            .ToDictionary(g => g.Key, g => g.Last(), StringComparer.OrdinalIgnoreCase);
-
-        var blockCounts = selectedBlockNames
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Select(NormalizeBlockName)
-            .Where(normalizedRules.ContainsKey)
-            .GroupBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            .Select(r => NormalizeBlockName(r.BlockName)), StringComparer.OrdinalIgnoreCase);
+        var blockCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in selectedBlockNames)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            var key = NormalizeBlockName(name);
+            if (!knownBlocks.Contains(key)) continue;
+            blockCounts.TryGetValue(key, out var count);
+            blockCounts[key] = count + 1;
+        }
 
         var variables = BuildFormulaVariables(project);
         foreach (var rule in ruleList.Where(rule =>
@@ -46,44 +47,41 @@ public sealed class StatisticsService
         }
 
         var result = new BomStatResult();
-        var unresolved = pendingItems.ToList();
+        var rows = new IReadOnlyList<BomStatItem>[pendingItems.Count];
+        var unresolved = pendingItems;
         while (unresolved.Count > 0)
         {
-            var resolvedThisPass = new List<PendingStatItem>();
+            var remaining = new List<PendingStatItem>();
             foreach (var item in unresolved)
             {
                 variables["count"] = item.PlaneCount;
                 if (!TryEvaluateFormula(item, variables, out var calculation, out _))
                 {
+                    remaining.Add(item);
                     continue;
                 }
 
-                result.Items.AddRange(BuildStatItems(item, calculation, "", project));
+                rows[item.Index] = BuildStatItems(item, calculation, "", project);
                 AddReferenceVariables(variables, item, calculation);
-                resolvedThisPass.Add(item);
             }
 
-            if (resolvedThisPass.Count == 0)
+            if (remaining.Count == unresolved.Count)
             {
                 break;
             }
 
-            foreach (var item in resolvedThisPass)
-            {
-                unresolved.Remove(item);
-            }
+            unresolved = remaining;
         }
 
         foreach (var item in unresolved)
         {
             variables["count"] = item.PlaneCount;
             _ = TryEvaluateFormula(item, variables, out var calculation, out var error);
-            result.Items.AddRange(BuildStatItems(item, calculation, error, project));
+            rows[item.Index] = BuildStatItems(item, calculation, error, project);
         }
 
-        result.Items = result.Items
+        result.Items = rows.SelectMany(group => group)
             .Where(item => item.TotalQty != 0 || !string.IsNullOrWhiteSpace(item.CalculationError))
-            .OrderBy(item => pendingItems.FindIndex(pending => SameStatItem(pending, item)))
             .ToList();
         return result;
     }
@@ -209,12 +207,6 @@ public sealed class StatisticsService
             variables[$"{referenceCode}_count"] = item.PlaneCount;
             variables[$"{referenceCode}_qty"] = calculation.RoundedValue;
         }
-    }
-
-    private static bool SameStatItem(PendingStatItem pendingItem, BomStatItem item)
-    {
-        return string.Equals(pendingItem.Rule.ComponentName, item.ComponentName, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(pendingItem.Rule.BlockName, item.BlockName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ResolveFormula(ComponentRule rule)

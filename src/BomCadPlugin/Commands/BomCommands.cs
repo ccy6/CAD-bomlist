@@ -87,6 +87,7 @@ public sealed class BomCommands : IExtensionApplication
 
         config.Project = form.ProjectParams;
         _configService.Save(configPath, config);
+        LastResults.Remove(configPath);
         CadDocumentService.Editor.WriteMessage("\n项目参数已保存。");
     }
 
@@ -107,8 +108,9 @@ public sealed class BomCommands : IExtensionApplication
             return;
         }
 
-        UpsertRule(library, form.Rule);
+        if (!UpsertRule(library, form.Rule)) return;
         _ruleLibraryService.Save(library);
+        LastResults.Clear();
         CadDocumentService.Editor.WriteMessage($"\n构件规则已保存到本机规则库：{_ruleLibraryService.LibraryPath}");
     }
 
@@ -136,6 +138,7 @@ public sealed class BomCommands : IExtensionApplication
         library.Rules = form.Rules;
         library.ProductSystems = form.ProductSystems;
         _ruleLibraryService.Save(library);
+        LastResults.Clear();
         CadDocumentService.Editor.WriteMessage($"\n构件规则库已保存：{_ruleLibraryService.LibraryPath}");
     }
 
@@ -228,13 +231,19 @@ public sealed class BomCommands : IExtensionApplication
             return null;
         }
 
+        var rules = ResolveProjectRules(config.Project, library);
+        if (rules.Count == 0)
+        {
+            CadDocumentService.Editor.WriteMessage("\n当前体系不存在或没有规则，请用 BOM_PARAMS 选择体系并检查 BOM_RULES。");
+            return null;
+        }
+
         var blockNames = SelectBlockNamesInArea();
         if (blockNames is null)
         {
             return null;
         }
 
-        var rules = ResolveProjectRules(config.Project, library);
         var result = _statisticsService.BuildResult(blockNames, config.Project, rules);
         if (result.Items.Count == 0)
         {
@@ -252,7 +261,7 @@ public sealed class BomCommands : IExtensionApplication
         return form.RequestedAction;
     }
 
-    private static void UpsertRule(RuleLibrary library, ComponentRule rule)
+    private static bool UpsertRule(RuleLibrary library, ComponentRule rule)
     {
         rule.SystemName = string.IsNullOrWhiteSpace(rule.SystemName) ? "默认体系" : rule.SystemName.Trim();
         rule.ComponentName = string.IsNullOrWhiteSpace(rule.ComponentName) ? rule.BlockName : rule.ComponentName.Trim();
@@ -260,11 +269,11 @@ public sealed class BomCommands : IExtensionApplication
         rule.Source = string.IsNullOrWhiteSpace(rule.Source) ? "User" : rule.Source;
         rule.UpdatedAt = DateTime.Now;
 
-        var existing = library.Rules.FirstOrDefault(r => SameRuleIdentity(r, rule));
+        var existing = library.Rules.FirstOrDefault(r => RuleLibraryService.SameRuleIdentity(r, rule));
         if (existing is null)
         {
             library.Rules.Add(rule);
-            return;
+            return true;
         }
 
         var replace = System.Windows.Forms.MessageBox.Show(
@@ -275,23 +284,14 @@ public sealed class BomCommands : IExtensionApplication
 
         if (replace != System.Windows.Forms.DialogResult.Yes)
         {
-            return;
+            return false;
         }
 
         var index = library.Rules.IndexOf(existing);
         rule.Id = existing.Id;
+        rule.ReferenceCode = existing.ReferenceCode;
         library.Rules[index] = rule;
-    }
-
-    private static bool SameRuleIdentity(ComponentRule left, ComponentRule right)
-    {
-        if (!string.IsNullOrWhiteSpace(left.BlockName) && !string.IsNullOrWhiteSpace(right.BlockName))
-        {
-            return string.Equals(left.BlockName, right.BlockName, StringComparison.OrdinalIgnoreCase);
-        }
-
-        return string.Equals(left.SystemName, right.SystemName, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(left.ComponentName, right.ComponentName, StringComparison.OrdinalIgnoreCase);
+        return true;
     }
 
     private static IReadOnlyList<ComponentRule> ResolveProjectRules(ProjectParams project, RuleLibrary library)
@@ -305,7 +305,9 @@ public sealed class BomCommands : IExtensionApplication
             }
         }
 
-        return library.Rules;
+        if (library.ProductSystems.Count == 1 && string.IsNullOrWhiteSpace(project.SelectedSystemName))
+            return library.ProductSystems[0].Rules;
+        return Array.Empty<ComponentRule>();
     }
 
     private static ProjectParams BuildPreviewProjectParams(ProjectParams project, IEnumerable<ProductSystem> productSystems)
@@ -391,7 +393,8 @@ public sealed class BomCommands : IExtensionApplication
             return null;
         }
 
-        var names = new List<string>();
+        var names = new List<string>(result.Value.Count);
+        var definitions = new Dictionary<ObjectId, string>();
         using var transaction = database.TransactionManager.StartTransaction();
         foreach (SelectedObject selected in result.Value)
         {
@@ -406,7 +409,15 @@ public sealed class BomCommands : IExtensionApplication
                 continue;
             }
 
-            names.Add(CadBlockService.GetEffectiveBlockName(blockReference, transaction));
+            var definition = blockReference.IsDynamicBlock
+                ? blockReference.DynamicBlockTableRecord
+                : blockReference.BlockTableRecord;
+            if (!definitions.TryGetValue(definition, out var name))
+            {
+                name = ((BlockTableRecord)transaction.GetObject(definition, OpenMode.ForRead)).Name;
+                definitions.Add(definition, name);
+            }
+            names.Add(name);
         }
 
         transaction.Commit();

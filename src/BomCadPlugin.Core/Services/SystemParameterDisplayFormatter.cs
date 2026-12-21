@@ -18,7 +18,7 @@ public static class SystemParameterDisplayFormatter
 
     public static string FormatFormulaHelp(IEnumerable<SystemParameterDefinition> parameters)
     {
-        const string referenceCodeHelp = "A=raw reference if not a parameter, A_raw=raw reference, A_count=plane count, A_qty=rounded quantity";
+        const string referenceCodeHelp = "A_raw=原始计算值，A_count=平面数量，A_qty=取整数量。没有同名参数时，A 等同于 A_raw。";
         var lines = new List<string>
         {
             "count=图块数量",

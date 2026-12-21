@@ -9,6 +9,34 @@ public sealed class RuleLibraryServiceTests : IDisposable
     private readonly string _tempDirectory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public void ReopeningLibrary_PreservesMultilineNotesAndDoesNotRewriteUnchangedData()
+    {
+        var service = CreateService([CreateRule("built-in-1", "BLK_A", "h/600"), CreateRule("built-in-2", "BLK_B", "1")]);
+        var library = service.LoadOrCreate([]);
+        var rule = library.Rules.Single(r => r.BlockName == "BLK_A");
+        rule.Note = "钢框角模\r\n第二行备注";
+        rule.IsModified = true;
+        service.Save(library);
+        var timestamp = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(service.LibraryPath, timestamp);
+        var reopened = service.LoadOrCreate([]);
+        Assert.Equal(rule.Note, reopened.ProductSystems.SelectMany(s => s.Rules).Single(r => r.Id == rule.Id).Note);
+        Assert.Equal(timestamp, File.GetLastWriteTimeUtc(service.LibraryPath));
+    }
+
+    [Fact]
+    public void RuleIdentity_SeparatesSystemsAndParameterRules()
+    {
+        var a = new ComponentRule { SystemName = "钢框", BlockName = "P1", ComponentName = "面板" };
+        var b = new ComponentRule { SystemName = "铝框", BlockName = "p1", ComponentName = "面板" };
+        Assert.False(RuleLibraryService.SameRuleIdentity(a, b));
+        b.SystemName = a.SystemName;
+        Assert.True(RuleLibraryService.SameRuleIdentity(a, b));
+        b.BlockName = "";
+        Assert.False(RuleLibraryService.SameRuleIdentity(a, b));
+    }
+
+    [Fact]
     public void LoadOrCreate_WhenLibraryMissing_SeedsBuiltInRules()
     {
         var service = CreateService([

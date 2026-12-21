@@ -28,7 +28,7 @@ internal sealed class StatisticResultForm : Form
             Text = $"统计区域：当前结果    统计时间：{result.StatTime:yyyy-MM-dd HH:mm:ss}"
         };
 
-        var grid = new DataGridView
+        var grid = new BufferedGrid
         {
             Dock = DockStyle.Fill,
             ReadOnly = true,
@@ -46,7 +46,7 @@ internal sealed class StatisticResultForm : Form
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "计算系数", DataPropertyName = nameof(BomStatItem.CalculationFactor), Width = 90 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "总数量", DataPropertyName = nameof(BomStatItem.TotalQty), Width = 90 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "计算提示", DataPropertyName = nameof(BomStatItem.CalculationError), Width = 180 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "备注", DataPropertyName = nameof(BomStatItem.Note), AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "备注", DataPropertyName = nameof(BomStatItem.Note), MinimumWidth = 160, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
 
         var footer = new FlowLayoutPanel
         {

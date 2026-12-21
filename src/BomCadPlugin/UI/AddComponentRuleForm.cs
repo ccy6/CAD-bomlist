@@ -14,9 +14,14 @@ internal sealed class AddComponentRuleForm : Form
     private readonly TextBox _blockName = new() { Width = 220 };
     private readonly ComboBox _unit = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 220 };
     private readonly TextBox _formula = new() { Text = "1", Width = 260 };
-    private readonly Label _parameterHelp = new() { AutoSize = true, MaximumSize = new Size(380, 0) };
-    private readonly Label _preview = new() { AutoSize = true };
-    private readonly TextBox _note = new() { Multiline = true, Height = 70, Width = 260 };
+    private readonly TextBox _parameterHelp = new()
+    {
+        ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
+        Dock = DockStyle.Fill, BackColor = SystemColors.Window, AccessibleName = "可用变量和构件引用"
+    };
+    private Dictionary<string, decimal>? _sampleVariables;
+    private readonly Label _preview = new() { AutoSize = true, MaximumSize = new Size(390, 0) };
+    private readonly TextBox _note = new() { Multiline = true, Height = 96, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true, AccessibleName = "备注" };
 
     public ComponentRule Rule { get; private set; } = new();
 
@@ -31,20 +36,17 @@ internal sealed class AddComponentRuleForm : Form
         _productSystems = productSystems.Select(CloneSystem).ToList();
         _projectParams = projectParams;
         Text = initialRule is null ? "添加构件" : "编辑构件";
-        Width = 580;
-        Height = 560;
-        MinimumSize = new Size(540, 500);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96, 96);
+        ClientSize = new Size(900, 510);
+        MinimumSize = new Size(780, 420);
         StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
         MinimizeBox = false;
 
         _systemName.Items.AddRange(_productSystems.Select(system => system.Name).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).Cast<object>().ToArray());
         _systemName.Text = _systemName.Items.Count > 0 ? _systemName.Items[0]?.ToString() : "默认体系";
         _unit.Items.AddRange(new object[] { "个", "根", "套", "块", "件", "米", "m" });
         _unit.Text = "个";
-        _systemName.TextChanged += (_, _) => UpdateParameterHelp();
-        _formula.TextChanged += (_, _) => UpdatePreview();
 
         if (initialRule is not null)
         {
@@ -86,16 +88,34 @@ internal sealed class AddComponentRuleForm : Form
         layout.Controls.Add(_unit, 1, 4);
         layout.Controls.Add(new Label { Text = "计算公式", AutoSize = true }, 0, 5);
         layout.Controls.Add(_formula, 1, 5);
-        layout.Controls.Add(new Label { Text = "可用变量", AutoSize = true }, 0, 6);
-        layout.Controls.Add(_parameterHelp, 1, 6);
+        layout.Controls.Add(new Label { Text = "备注", AutoSize = true }, 0, 6);
+        layout.Controls.Add(_note, 1, 6);
         layout.Controls.Add(new Label { Text = "公式预览", AutoSize = true }, 0, 7);
         layout.Controls.Add(_preview, 1, 7);
-        layout.Controls.Add(new Label { Text = "备注", AutoSize = true }, 0, 8);
-        layout.Controls.Add(_note, 1, 8);
+        foreach (Control field in new Control[] { _systemName, _groupName, _componentName, _blockName, _unit, _formula, _note })
+        {
+            field.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        }
 
-        Controls.Add(ProjectParamsForm.FormShell(layout, Save));
+        // The reference list grows with the library. Give it its own viewport.
+        var fields = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        fields.Controls.Add(layout);
+        var help = new GroupBox { Text = "可用变量与构件引用", Dock = DockStyle.Fill, Padding = new Padding(10), Margin = new Padding(0, 14, 14, 0) };
+        help.Controls.Add(_parameterHelp);
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+        shell.Controls.Add(fields, 0, 0);
+        shell.Controls.Add(help, 1, 0);
+        var buttons = ProjectParamsForm.ButtonPanel(Save);
+        shell.Controls.Add(buttons, 0, 1);
+        shell.SetColumnSpan(buttons, 2);
+        Controls.Add(shell);
+        _systemName.TextChanged += (_, _) => UpdateParameterHelp();
+        _formula.TextChanged += (_, _) => UpdatePreview();
         UpdateParameterHelp();
-        UpdatePreview();
     }
 
     private void PickBlockName()
@@ -155,14 +175,15 @@ internal sealed class AddComponentRuleForm : Form
 
     private void UpdatePreview()
     {
-        _preview.Text = TryEvaluateFormula(out var message) ? message : message;
+        TryEvaluateFormula(out var message);
+        _preview.Text = message;
     }
 
     private bool TryEvaluateFormula(out string message)
     {
         try
         {
-            var coefficient = Math.Ceiling(new FormulaExpressionEvaluator().Evaluate(_formula.Text, SampleVariables(_projectParams)));
+            var coefficient = Math.Ceiling(new FormulaExpressionEvaluator().Evaluate(_formula.Text, _sampleVariables ??= SampleVariables(_projectParams)));
             message = coefficient.ToString("0.####");
             return true;
         }
@@ -256,6 +277,8 @@ internal sealed class AddComponentRuleForm : Form
         }
 
         _parameterHelp.Text = help;
+        _sampleVariables = null;
+        UpdatePreview();
     }
 
     private string ResolveReferenceCode()

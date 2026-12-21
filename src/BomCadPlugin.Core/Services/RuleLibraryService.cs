@@ -31,17 +31,30 @@ public sealed class RuleLibraryService
 
     public RuleLibrary LoadOrCreate(IEnumerable<ComponentRule> legacyRules)
     {
-        var library = File.Exists(_libraryPath)
-            ? LoadExisting()
-            : CreateInitialLibrary(legacyRules);
+        var original = File.Exists(_libraryPath) ? File.ReadAllText(_libraryPath) : null;
+        var library = original is null
+            ? CreateInitialLibrary(legacyRules)
+            : JsonSerializer.Deserialize<RuleLibrary>(original, JsonOptions) ?? new RuleLibrary();
 
         MergeBuiltInRules(library);
+        library.Version = RuleLibraryServiceVersion.Current;
         EnsureProductSystems(library);
-        Save(library);
+        // Opening a dialog or running statistics should not rewrite a current library.
+        if (original is null || !string.Equals(original, JsonSerializer.Serialize(library, JsonOptions), StringComparison.Ordinal))
+        {
+            WriteLibrary(library);
+        }
         return library;
     }
 
     public void Save(RuleLibrary library)
+    {
+        library.Version = RuleLibraryServiceVersion.Current;
+        EnsureProductSystems(library);
+        WriteLibrary(library);
+    }
+
+    private void WriteLibrary(RuleLibrary library)
     {
         var directory = Path.GetDirectoryName(_libraryPath);
         if (!string.IsNullOrEmpty(directory))
@@ -49,18 +62,9 @@ public sealed class RuleLibraryService
             Directory.CreateDirectory(directory);
         }
 
-        library.Version = RuleLibraryServiceVersion.Current;
         library.UpdatedAt = DateTime.Now;
-        EnsureProductSystems(library);
-
         var json = JsonSerializer.Serialize(library, JsonOptions);
         File.WriteAllText(_libraryPath, json, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-    }
-
-    private RuleLibrary LoadExisting()
-    {
-        var json = File.ReadAllText(_libraryPath);
-        return JsonSerializer.Deserialize<RuleLibrary>(json, JsonOptions) ?? new RuleLibrary();
     }
 
     private RuleLibrary CreateInitialLibrary(IEnumerable<ComponentRule> legacyRules)
@@ -277,17 +281,20 @@ public sealed class RuleLibraryService
         return result.ToString();
     }
 
+    public static bool SameRuleIdentity(ComponentRule left, ComponentRule right)
+    {
+        if (!string.Equals(left.SystemName?.Trim(), right.SystemName?.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.IsNullOrWhiteSpace(left.BlockName) || !string.IsNullOrWhiteSpace(right.BlockName))
+            return string.Equals(left.BlockName?.Trim(), right.BlockName?.Trim(), StringComparison.OrdinalIgnoreCase);
+        return string.Equals(left.ComponentName?.Trim(), right.ComponentName?.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
     private static ComponentRule? FindMatchingRule(IEnumerable<ComponentRule> rules, ComponentRule target)
     {
         return rules.FirstOrDefault(rule =>
             (!string.IsNullOrWhiteSpace(rule.Id) && string.Equals(rule.Id, target.Id, StringComparison.OrdinalIgnoreCase)) ||
-            (!string.IsNullOrWhiteSpace(rule.BlockName) &&
-             !string.IsNullOrWhiteSpace(target.BlockName) &&
-             string.Equals(rule.BlockName, target.BlockName, StringComparison.OrdinalIgnoreCase)) ||
-            (string.IsNullOrWhiteSpace(rule.BlockName) &&
-             string.IsNullOrWhiteSpace(target.BlockName) &&
-             string.Equals(rule.SystemName, target.SystemName, StringComparison.OrdinalIgnoreCase) &&
-             string.Equals(rule.ComponentName, target.ComponentName, StringComparison.OrdinalIgnoreCase)));
+            SameRuleIdentity(rule, target));
     }
 
     private static ComponentRule CloneBuiltInRule(ComponentRule rule)
@@ -350,7 +357,7 @@ public sealed class RuleLibraryService
         target.Formula = source.Formula;
         target.VerticalRows = source.VerticalRows;
         target.Note = source.Note;
-        target.UpdatedAt = DateTime.Now;
+        // Keep timestamps stable when refreshing built-in defaults during a read.
     }
 
     private static void NormalizeRule(ComponentRule rule)

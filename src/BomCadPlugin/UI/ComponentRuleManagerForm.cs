@@ -15,14 +15,18 @@ internal sealed class ComponentRuleManagerForm : Form
     private readonly ProjectParams _projectParams;
     private readonly StatisticsService _statisticsService = new();
     private readonly ComboBox _systemFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
-    private readonly DataGridView _grid = new()
+    private readonly Dictionary<ComponentRule, string> _previews = new();
+    private readonly BufferedGrid _grid = new()
     {
         Dock = DockStyle.Fill,
         ReadOnly = false,
         AutoGenerateColumns = false,
         SelectionMode = DataGridViewSelectionMode.FullRowSelect,
         MultiSelect = false,
-        AllowUserToAddRows = false
+        AllowUserToAddRows = false,
+        AllowUserToDeleteRows = false,
+        RowHeadersVisible = false,
+        EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2
     };
     private readonly BindingSource _binding = new();
 
@@ -45,7 +49,7 @@ internal sealed class ComponentRuleManagerForm : Form
         EnsureReferenceCodes();
 
         Text = "构件产品库维护";
-        Width = 1060;
+        Width = 1190;
         Height = 580;
         MinimumSize = new Size(900, 480);
         StartPosition = FormStartPosition.CenterParent;
@@ -55,8 +59,6 @@ internal sealed class ComponentRuleManagerForm : Form
         _grid.CellFormatting += GridCellFormatting;
         _grid.CellEndEdit += GridCellEndEdit;
         _grid.CellDoubleClick += GridCellDoubleClick;
-        _grid.CurrentCellDirtyStateChanged += GridCurrentCellDirtyStateChanged;
-        _grid.DataError += (_, _) => { };
 
         var shell = new TableLayoutPanel
         {
@@ -91,6 +93,10 @@ internal sealed class ComponentRuleManagerForm : Form
         toolbar.Controls.Add(ToolButton("新增体系", AddSystem));
         toolbar.Controls.Add(ToolButton("参数维护", ManageParameters));
         toolbar.Controls.Add(ToolButton("添加构件", AddRule));
+        toolbar.Controls.Add(ToolButton("编辑构件", () =>
+        {
+            if (SelectedRule() is { } selected) EditRule(selected);
+        }));
         toolbar.Controls.Add(ToolButton("从图中更新图块", PickBlockForSelectedRule));
         toolbar.Controls.Add(ToolButton("删除构件", DeleteRule));
         toolbar.Controls.Add(ToolButton("导入规则", ImportRules));
@@ -131,7 +137,7 @@ internal sealed class ComponentRuleManagerForm : Form
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "单位", DataPropertyName = nameof(ComponentRule.Unit), Width = 70 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "计算公式", DataPropertyName = nameof(ComponentRule.Formula), Width = 170 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = CalculationFactorColumnName, HeaderText = "公式预览", Width = 140, ReadOnly = true });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "备注", DataPropertyName = nameof(ComponentRule.Note), AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "备注", DataPropertyName = nameof(ComponentRule.Note), MinimumWidth = 160, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
     }
 
     private void GridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
@@ -146,9 +152,14 @@ internal sealed class ComponentRuleManagerForm : Form
             return;
         }
 
-        e.Value = _statisticsService.TryCalculateFactor(rule, _projectParams, out var factor, out var error)
-            ? factor.ToString("0.####")
-            : error;
+        if (!_previews.TryGetValue(rule, out var preview))
+        {
+            preview = _statisticsService.TryCalculateFactor(rule, _projectParams, out var factor, out var error)
+                ? factor.ToString("0.####")
+                : error;
+            _previews[rule] = preview;
+        }
+        e.Value = preview;
         e.FormattingApplied = true;
     }
 
@@ -161,17 +172,19 @@ internal sealed class ComponentRuleManagerForm : Form
 
         NormalizeRule(rule);
         MarkModified(rule);
-        AddSystemIfMissing(rule.SystemName);
-        EnsureReferenceCodes();
-        RefreshSystemFilter(rule.SystemName);
-        RefreshGrid();
-    }
-
-    private void GridCurrentCellDirtyStateChanged(object? sender, EventArgs e)
-    {
-        if (_grid.IsCurrentCellDirty)
+        _previews.Remove(rule);
+        _grid.InvalidateRow(e.RowIndex);
+        var field = _grid.Columns[e.ColumnIndex].DataPropertyName;
+        if (field == nameof(ComponentRule.SystemName))
         {
-            _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+            AddSystemIfMissing(rule.SystemName);
+            EnsureReferenceCodes();
+            RefreshSystemFilter(rule.SystemName);
+        }
+        if (field == nameof(ComponentRule.SystemName) || field == nameof(ComponentRule.BlockName))
+        {
+            // Let the grid finish committing before changing its binding.
+            BeginInvoke(new Action(() => RefreshGrid(rule.Id)));
         }
     }
 
@@ -220,8 +233,11 @@ internal sealed class ComponentRuleManagerForm : Form
         Rules[index] = form.Rule;
         AddSystemIfMissing(form.Rule.SystemName);
         EnsureReferenceCodes();
-        RefreshSystemFilter(form.Rule.SystemName);
-        RefreshGrid();
+        if (!string.Equals(rule.SystemName, form.Rule.SystemName, StringComparison.OrdinalIgnoreCase))
+        {
+            RefreshSystemFilter(form.Rule.SystemName);
+        }
+        RefreshGrid(form.Rule.Id);
     }
 
     private ProjectParams BuildPreviewProjectParams(string? systemName = null)
@@ -229,7 +245,7 @@ internal sealed class ComponentRuleManagerForm : Form
         var project = new ProjectParams
         {
             ProjectName = _projectParams.ProjectName,
-            SelectedSystemName = string.IsNullOrWhiteSpace(systemName) ? _projectParams.SelectedSystemName : systemName,
+            SelectedSystemName = string.IsNullOrWhiteSpace(systemName) ? _projectParams.SelectedSystemName : systemName!,
             FloorHeightM = _projectParams.FloorHeightM,
             TemplateHeightsM = new List<decimal>(_projectParams.TemplateHeightsM),
             WallThicknessMm = _projectParams.WallThicknessMm,
@@ -277,7 +293,7 @@ internal sealed class ComponentRuleManagerForm : Form
             return;
         }
 
-        name = name.Trim();
+        name = name!.Trim();
         if (Systems.Any(s => string.Equals(s, name, StringComparison.OrdinalIgnoreCase)))
         {
             MessageBox.Show("该体系已存在。", "新增体系", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -328,7 +344,7 @@ internal sealed class ComponentRuleManagerForm : Form
                 return;
             }
 
-            rule.BlockName = blockName.Trim();
+            rule.BlockName = blockName!.Trim();
             if (string.IsNullOrWhiteSpace(rule.ComponentName))
             {
                 rule.ComponentName = rule.BlockName;
@@ -370,33 +386,58 @@ internal sealed class ComponentRuleManagerForm : Form
             return;
         }
 
-        var json = File.ReadAllText(dialog.FileName);
         var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        var importedLibrary = JsonSerializer.Deserialize<RuleLibrary>(json, options);
-        if (importedLibrary?.ProductSystems.Count > 0)
+        try
         {
-            ProductSystems = importedLibrary.ProductSystems.Select(CloneSystem).ToList();
-            Rules = importedLibrary.Rules.Count > 0
-                ? importedLibrary.Rules.Select(CloneRule).ToList()
-                : ProductSystems.SelectMany(system => system.Rules).Select(CloneRule).ToList();
+            var json = File.ReadAllText(dialog.FileName);
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                ImportRows(JsonSerializer.Deserialize<List<ComponentRule>>(json, options));
+                return;
+            }
+
+            var library = JsonSerializer.Deserialize<RuleLibrary>(json, options);
+            if (library?.ProductSystems is not { Count: > 0 })
+            {
+                ImportRows(library?.Rules);
+                return;
+            }
+            if (library.ProductSystems.Any(s => s is null || s.Parameters is null || s.Rules is null ||
+                    s.Rules.Any(r => r is null) || s.Parameters.Any(p => p is null)) ||
+                library.Rules?.Any(r => r is null) == true)
+                throw new JsonException("体系、参数或构件中存在空记录。");
+            var systems = library.ProductSystems.Select(CloneSystem).ToList();
+            var rules = library.Rules is { Count: > 0 }
+                ? library.Rules.Select(CloneRule).ToList()
+                : systems.SelectMany(system => system.Rules).Select(CloneRule).ToList();
+            if (MessageBox.Show("导入会替换当前窗口内的体系和规则。确认继续？", "导入规则",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            ProductSystems = systems;
+            Rules = rules;
             EnsureSystemsFromRules();
             EnsureReferenceCodes();
             RefreshSystemFilter(AllSystemsText);
             RefreshGrid();
-            return;
         }
-
-        var importedRules = JsonSerializer.Deserialize<List<ComponentRule>>(json, options);
-        if (importedRules is null)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
         {
-            return;
+            MessageBox.Show(ex.Message, "导入失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
 
-        foreach (var rule in importedRules)
+    private void ImportRows(List<ComponentRule>? rules)
+    {
+        if (rules is null || rules.Count == 0 || rules.Any(r => r is null))
+            throw new JsonException("未找到有效的构件规则。");
+        foreach (var rule in rules)
         {
             MarkModified(rule);
-            Upsert(rule);
+            Upsert(rule, refresh: false);
         }
+        EnsureReferenceCodes();
+        RefreshSystemFilter(AllSystemsText);
+        RefreshGrid();
     }
 
     private void ExportRules()
@@ -417,12 +458,12 @@ internal sealed class ComponentRuleManagerForm : Form
         File.WriteAllText(dialog.FileName, json, new System.Text.UTF8Encoding(false));
     }
 
-    private void Upsert(ComponentRule rule)
+    private void Upsert(ComponentRule rule, bool refresh = true)
     {
         NormalizeRule(rule);
         AddSystemIfMissing(rule.SystemName);
         EnsureReferenceCode(rule);
-        var existing = Rules.FirstOrDefault(existingRule => SameRuleIdentity(existingRule, rule));
+        var existing = Rules.FirstOrDefault(existingRule => RuleLibraryService.SameRuleIdentity(existingRule, rule));
         if (existing is not null)
         {
             if (MessageBox.Show($"构件“{rule.ComponentName}”已存在，是否覆盖？", "确认覆盖", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
@@ -431,6 +472,7 @@ internal sealed class ComponentRuleManagerForm : Form
             }
 
             rule.Id = existing.Id;
+            rule.ReferenceCode = existing.ReferenceCode;
             Rules[Rules.IndexOf(existing)] = rule;
         }
         else
@@ -438,9 +480,10 @@ internal sealed class ComponentRuleManagerForm : Form
             Rules.Add(rule);
         }
 
+        if (!refresh) return;
         RefreshSystemFilter(rule.SystemName);
         EnsureReferenceCodes();
-        RefreshGrid();
+        RefreshGrid(rule.Id);
     }
 
     private ComponentRule? SelectedRule()
@@ -472,15 +515,26 @@ internal sealed class ComponentRuleManagerForm : Form
         }).ToList();
     }
 
-    private void RefreshGrid()
+    private void RefreshGrid(string? focusId = null)
     {
+        focusId ??= SelectedRule()?.Id;
+        var firstRow = _grid.FirstDisplayedScrollingRowIndex;
+        var column = _grid.CurrentCell?.ColumnIndex ?? 0;
+        _previews.Clear();
         var selectedSystem = _systemFilter.SelectedItem?.ToString();
         var data = string.IsNullOrWhiteSpace(selectedSystem) || selectedSystem == AllSystemsText
             ? Rules
             : Rules.Where(r => string.Equals(r.SystemName, selectedSystem, StringComparison.OrdinalIgnoreCase)).ToList();
 
-        _binding.DataSource = null;
-        _binding.DataSource = ComponentRuleOrderingService.OrderForDisplay(data);
+        var ordered = ComponentRuleOrderingService.OrderForDisplay(data);
+        _binding.DataSource = ordered;
+        var index = ordered.FindIndex(r => r.Id == focusId);
+        if (index >= 0 && index < _grid.Rows.Count)
+        {
+            _grid.CurrentCell = _grid.Rows[index].Cells[column];
+            if (firstRow >= 0 && firstRow <= index && index < firstRow + _grid.DisplayedRowCount(false))
+                _grid.FirstDisplayedScrollingRowIndex = firstRow;
+        }
     }
 
     private void RefreshSystemFilter(string? preferredSystem)
@@ -633,17 +687,6 @@ internal sealed class ComponentRuleManagerForm : Form
         }
 
         return new string(chars.ToArray());
-    }
-
-    private static bool SameRuleIdentity(ComponentRule left, ComponentRule right)
-    {
-        if (!string.IsNullOrWhiteSpace(left.BlockName) && !string.IsNullOrWhiteSpace(right.BlockName))
-        {
-            return string.Equals(left.BlockName, right.BlockName, StringComparison.OrdinalIgnoreCase);
-        }
-
-        return string.Equals(left.SystemName, right.SystemName, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(left.ComponentName, right.ComponentName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void MarkModified(ComponentRule rule)

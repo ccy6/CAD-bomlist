@@ -1,4 +1,5 @@
 using System.Text;
+using System.Globalization;
 using BomCadPlugin.Core.Models;
 
 namespace BomCadPlugin.Core.Services;
@@ -21,9 +22,9 @@ public sealed class ExportService
                 Escape(item.BlockName),
                 Escape(item.Unit),
                 item.PlaneCount.ToString(),
-                item.CalculationFactor.ToString("0.####"),
-                item.TotalQty.ToString("0.####"),
-                Escape(BuildNote(item))
+                item.CalculationFactor.ToString("0.####", CultureInfo.InvariantCulture),
+                item.TotalQty.ToString("0.####", CultureInfo.InvariantCulture),
+                Escape(BomTableDataBuilder.BuildNote(item))
             }));
         }
 
@@ -38,20 +39,5 @@ public sealed class ExportService
         }
 
         return "\"" + value.Replace("\"", "\"\"") + "\"";
-    }
-
-    private static string BuildNote(BomStatItem item)
-    {
-        if (string.IsNullOrWhiteSpace(item.CalculationError))
-        {
-            return item.Note;
-        }
-
-        if (string.IsNullOrWhiteSpace(item.Note))
-        {
-            return item.CalculationError;
-        }
-
-        return $"{item.Note}；{item.CalculationError}";
     }
 }

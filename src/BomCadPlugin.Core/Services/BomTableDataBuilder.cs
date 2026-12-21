@@ -44,7 +44,7 @@ public static class BomTableDataBuilder
 
     private static string FormatDecimal(decimal value) => value.ToString("0.####");
 
-    private static string BuildNote(BomStatItem item)
+    internal static string BuildNote(BomStatItem item)
     {
         if (string.IsNullOrWhiteSpace(item.CalculationError))
         {
